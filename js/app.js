@@ -330,7 +330,8 @@
   const botonesReporte = e => `<button class="btn" data-accion="avance" data-id="${e.id}">${ic('editar')}Reportar</button>
     <button class="btn" data-accion="vozUno" data-id="${e.id}">${ic('mic')}Reportar con voz</button>
     <button class="btn listo" data-accion="cumplir" data-id="${e.id}">${ic('check')}Marcar cumplido</button>`;
-  const botonesPE = e => `<button class="btn" data-accion="subir" data-id="${e.id}" ${e.importancia >= 2 ? 'disabled' : ''}>${ic('subir')}Más importante</button>
+  const botonesPE = e => `<button class="btn" data-accion="nota" data-id="${e.id}">${ic('comentario')}Dejar comentario</button>
+    <button class="btn" data-accion="subir" data-id="${e.id}" ${e.importancia >= 2 ? 'disabled' : ''}>${ic('subir')}Más importante</button>
     <button class="btn" data-accion="bajar" data-id="${e.id}" ${e.importancia <= -1 ? 'disabled' : ''}>${ic('bajar')}Menos</button>
     ${senal(e)[0] !== 'verde' ? `<button class="btn" data-accion="alertar" data-id="${e.id}">${ic('campana')}Pedir avance</button>` : ''}`;
 
@@ -462,7 +463,8 @@
   }
 
   const comentarios = e => `<div class="comentarios">
-      ${e.comentarios.map((c, i) => `<p><b>${esc(nombreCorto(c.autor))}</b> <small>${esc(corta(c.fecha))}</small>${c.autor === S.usuario ? ` <button class="enlazado" data-accion="corregir" data-id="${e.id}" data-v="comentarios:${i}">Corregir</button>` : ''}<br>${esc(c.texto)}</p>`).join('')}
+      ${e.comentarios.map((c, i) => `<p><b>${esc(nombreCorto(c.autor))}</b> <small>${esc(corta(c.fecha))}</small>${c.autor === S.usuario ? ` <button class="enlazado" data-accion="corregir" data-id="${e.id}" data-v="comentarios:${i}">Corregir</button>` : ''}<br>${esc(c.texto)}${c.audio ? `<br><button type="button" class="btn chico" data-accion="escuchar" data-v="${c.audio}">▶ Escuchar nota de voz</button>` : ''}</p>`).join('')}
+      <button type="button" class="btn" data-accion="nota" data-id="${e.id}">${ic('mic')}Comentar con voz</button>
       <form data-form="comentar" data-id="${e.id}"><div class="campo"><input name="texto" placeholder="Escribir un comentario" aria-label="Comentario" required maxlength="500"><button class="btn">Enviar</button></div>
       ${esPE() ? rapidas('texto', ['Conforme.', 'Amplíe el detalle.', 'Lo vemos en la reunión.']) : ''}</form>
     </div>`;
@@ -484,7 +486,8 @@
       <div class="acciones">
         ${act && puedeReportar(e) ? `${botonesReporte(e)}<button class="btn" data-accion="pedir" data-id="${e.id}">${ic('pregunta')}Pedir decisión</button>` : ''}
         ${esPE() && act ? botonesPE(e) : ''}
-        ${esPE() || S.usuario === e.resp ? `<button class="btn" data-accion="reserva" data-id="${e.id}">${ic('candado')}${e.reservado ? 'Editar reserva' : 'Reservar'}</button><button class="btn" data-accion="editarDatos" data-id="${e.id}">${ic('editar')}Corregir datos</button>` : ''}
+        ${esPE() || S.usuario === e.resp ? `<button class="btn" data-accion="editarDatos" data-id="${e.id}">${ic('editar')}Corregir datos</button>` : ''}
+        ${esPE() || S.usuario === e.resp ? `<details class="mas-op"><summary class="btn">Más opciones</summary><button class="btn" data-accion="reserva" data-id="${e.id}">${ic('candado')}${e.reservado ? 'Editar reserva' : 'Reservar'}</button></details>` : ''}
       </div>
       <h3>Resultado esperado</h3><p>${esc(e.resultado) || '<i>Por definir</i>'}</p>
       <h3>Hitos</h3><ul class="hitos">${e.hitos.map((h, i) => `<li class="${h.hecho ? 'hecho' : ''}"><label><input type="checkbox" ${h.hecho ? 'checked' : ''} ${act && puedeReportar(e) ? '' : 'disabled'} data-cambio="hito" data-id="${e.id}" data-v="${i}"> <span><b>${h.fecha ? esc(corta(h.fecha)) : 'Sin fecha'}</b> · ${esc(h.t)}</span></label></li>`).join('') || '<li><i>Sin hitos</i></li>'}</ul>
@@ -543,8 +546,115 @@
   }
 
   // ---------- IA ----------
-  const cuadro = (k, rotulo, filas) => `<label>${rotulo}<textarea name="texto" data-ia="${k}" rows="${filas}" maxlength="40000" required>${esc(iaTexto[k] || '')}</textarea></label>
-    <button type="button" class="btn" data-accion="dictar" data-v="${k}">${ic('mic')}${oido && oido.k === k ? '■ Detener dictado' : 'Dictar'}</button>`;
+  // Voz. En la versión publicada se graba el audio y lo transcribe el Worker (funciona en celular);
+  // en la PC con ?ia se usa el dictado del navegador; sin IA solo se guarda la nota.
+  const notas = {};                       // audio grabado y aún no enviado, por cuadro
+  let grabando = null;
+  const GRABA = !!window.IA_URL;          // transcripción en el servidor
+  const rotuloVoz = k => ic('mic') + (grabando && grabando.k === k ? '■ Detener' : oido && oido.k === k ? '■ Detener dictado' : GRABA ? 'Hablar' : 'Dictar');
+  const reproductor = k => notas[k] ? `<audio controls src="${notas[k].url}"></audio>` : '';
+  const botonVoz = k => IA && !GRABA
+    ? `<button type="button" class="btn" data-accion="dictar" data-v="${k}">${rotuloVoz(k)}</button>`
+    : `<button type="button" class="btn" data-accion="grabarVoz" data-v="${k}">${rotuloVoz(k)}</button><div data-nota="${k}">${reproductor(k)}</div>`;
+  const cuadro = (k, rotulo, filas, opcional) => `<label>${rotulo}<textarea name="texto" data-ia="${k}" rows="${filas}" maxlength="40000" ${opcional ? '' : 'required'}>${esc(iaTexto[k] || '')}</textarea></label>
+    ${botonVoz(k)}`;
+  const pintarVoz = (k, html) => document.querySelectorAll(`[data-accion$=Voz][data-v="${k}"], [data-accion=dictar][data-v="${k}"]`).forEach(b => { b.innerHTML = html || rotuloVoz(k); });
+
+  function detenerGrabacion() { if (grabando && grabando.rec.state !== 'inactive') grabando.rec.stop(); }
+  async function grabarVoz(k) {
+    if (grabando) { const mismo = grabando.k === k; detenerGrabacion(); if (mismo) return; }
+    let flujo;
+    try { flujo = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (_) { avisar('No se pudo usar el micrófono. Autorícelo en los permisos del sitio.'); return; }
+    const rec = new MediaRecorder(flujo), trozos = [];
+    const tope = setTimeout(() => { if (rec.state !== 'inactive') rec.stop(); }, 5 * 60000);
+    rec.ondataavailable = ev => trozos.push(ev.data);
+    rec.onstop = () => {
+      clearTimeout(tope);
+      flujo.getTracks().forEach(t => t.stop());
+      grabando = null;
+      const blob = new Blob(trozos, { type: rec.mimeType });
+      notas[k] = { blob, url: URL.createObjectURL(blob) };
+      document.querySelectorAll(`[data-nota="${k}"]`).forEach(d => { d.innerHTML = reproductor(k); });
+      pintarVoz(k);
+      if (IA && GRABA) transcribir(k, blob);
+    };
+    grabando = { k, rec };
+    rec.start();
+    pintarVoz(k);
+  }
+  const aBase64 = blob => new Promise(ok => { const f = new FileReader(); f.onload = () => ok(f.result.split(',')[1]); f.readAsDataURL(blob); });
+  async function transcribir(k, blob) {
+    pintarVoz(k, ic('mic') + 'Pasando la voz a texto…');
+    try {
+      const datos = await llamarIA({ tarea: 'transcribir', audio: await aBase64(blob), texto: personas.map(p => p.nombre).join(', ') });
+      iaTexto[k] = ((iaTexto[k] || '') + ' ' + datos.texto).trim();
+      const t = $(`[data-ia="${k}"]`);
+      if (t) t.value = iaTexto[k];
+      await corregirDictado(k);
+    } catch (err) {
+      avisar('No se pudo pasar a texto; la nota de voz se conserva. ' + (err.message || ''));
+    }
+    pintarVoz(k);
+  }
+
+  // Las notas de voz se guardan en este equipo (IndexedDB).
+  const baseVoz = () => new Promise((ok, mal) => { const p = indexedDB.open('dsi18-voz', 1); p.onupgradeneeded = () => p.result.createObjectStore('notas'); p.onsuccess = () => ok(p.result); p.onerror = () => mal(p.error); });
+  function guardarNota(k) {
+    const nota = notas[k];
+    if (!nota) return '';
+    delete notas[k];
+    const id = 'v' + Date.now() + Math.random().toString(36).slice(2, 6);
+    baseVoz().then(db => db.transaction('notas', 'readwrite').objectStore('notas').put(nota.blob, id)).catch(() => avisar('No se pudo guardar el audio en este equipo.'));
+    return id;
+  }
+  async function escuchar(boton, id) {
+    const db = await baseVoz(), p = db.transaction('notas').objectStore('notas').get(id);
+    p.onsuccess = () => {
+      if (!p.result) { avisar('El audio no está en este equipo.'); return; }
+      const a = document.createElement('audio');
+      a.controls = true; a.src = URL.createObjectURL(p.result);
+      boton.replaceWith(a); a.play().catch(() => {});
+    };
+  }
+  const limpiarVoz = k => { iaTexto[k] = ''; delete notas[k]; };
+
+  // La cuenta, arriba. «Ver como» solo existe en la prueba: en la versión real cada persona entra con su cuenta.
+  function capaCuenta() {
+    abrirCapa(`<div class="cuenta"><span class="resp">${avatar(S.usuario)}</span><h2>${esc(persona(S.usuario))}</h2></div>
+      ${esEditor() ? '<a class="btn primario" href="#nivel">' + ic('nivel') + 'Mi perfil</a>' : ''}
+      <label class="solo-prueba">Ver como (solo en la prueba)<select id="usuario"><option value="${PE}">${DATOS.pe ? esc(DATOS.pe) + ' (PE)' : 'Presidente Ejecutivo'}</option><optgroup label="Editores">${personas.map(p => `<option value="${p.id}">${esc(p.nombre)}</option>`).join('')}</optgroup><option value="${VISTA}">Usuario de vista</option></select></label>`);
+    $('#usuario').value = S.usuario;
+  }
+
+  function capaComentario(e) {
+    limpiarVoz('com');
+    abrirCapa(`<h2>Dejar comentario</h2><p>${esc(titulo(e))}</p><form data-form="notaPE" data-id="${e.id}" class="pila">
+      ${cuadro('com', 'Escriba o deje una nota de voz', 3, true)}
+      ${esPE() ? rapidas('texto', ['Conforme.', 'Amplíe el detalle.', 'Lo vemos en la reunión.']) : ''}
+      <button class="btn primario">Enviar</button></form>`);
+  }
+  function comentar(e, texto, audio) {
+    e.comentarios.push({ autor: S.usuario, fecha: iso(hoy()), texto, audio });
+    if (esPE()) [...new Set([e.resp, e.seg])].forEach(para => S.alertas.push({ para, id: e.id, texto: 'El PE comentó en ' + nombreEnAviso(e) + (e.reservado ? '.' : ': ' + texto) }));
+  }
+  function capaDatos(e, p) {
+    const v = p || {};
+    abrirCapa(`<h2>${p ? 'Claude propone estos cambios' : 'Corregir datos'}</h2><form data-form="datos" data-id="${e.id}" class="pila">
+      ${p ? '<p class="ayuda">Revise y corrija. Nada cambia hasta que guarde.</p>' : cuadro('datos', 'Diga o escriba qué cambiar (opcional)', 2, true).replace('name="texto"', 'name="nota"') + (IA ? '<button type="button" class="btn" data-accion="proponerCambios" data-id="' + e.id + '">Aplicar al formulario con IA</button>' : '')}
+      <label>Título<input name="titulo" required maxlength="150" value="${esc(v.titulo || e.titulo)}"></label>
+      <label>Resultado esperado<textarea name="resultado" rows="4" maxlength="1000">${esc(v.resultado || e.resultado)}</textarea></label>
+      <label>Plazo<input type="date" name="plazo" required value="${v.plazo || e.plazo}"></label>
+      <button class="btn primario">Guardar cambios</button></form>`);
+  }
+  // Claude interpreta lo dicho y propone cambios en título, resultado o plazo.
+  async function proponerCambios(e, texto, alNoHaber) {
+    try {
+      const d = await llamarIA({ tarea: 'cambios', texto, contexto: JSON.stringify({ hoy: iso(hoy()), diaSemana: new Date().toLocaleDateString('es-PE', { weekday: 'long' }), encargo: { titulo: e.titulo, resultado: e.resultado, plazo: e.plazo } }) });
+      const p = { titulo: d.titulo.slice(0, 150), resultado: d.resultado.slice(0, 1000), plazo: /^\d{4}-\d{2}-\d{2}$/.test(d.plazo) ? d.plazo : '' };
+      if (p.titulo || p.resultado || p.plazo) capaDatos(e, p); else if (alNoHaber) alNoHaber();
+    } catch (err) { avisar(err.message || 'No se pudo consultar a Claude.'); }
+  }
   const enviarBoton = t => `<button class="btn primario" ${ocupada ? 'disabled' : ''}>${ocupada ? 'Claude está leyendo…' : t}</button>`;
   const notaIA = '<p class="ayuda">Use solo contenido ficticio. El texto se envía a Claude; el dictado, al servicio de voz de su navegador.</p>';
 
@@ -812,7 +922,7 @@
     const f = c.querySelector('input:not([type=checkbox]),textarea,button');
     if (f) f.focus();
   }
-  const cerrarCapa = () => { $('#capa').hidden = true; $('#capa').innerHTML = ''; };
+  const cerrarCapa = () => { if (typeof detenerGrabacion === 'function') detenerGrabacion(); $('#capa').hidden = true; $('#capa').innerHTML = ''; };
 
   function capaReporte(e, texto) {
     abrirCapa(`<h2>${texto ? 'Confirme lo que se entendió' : 'Reportar'}</h2><p>${esc(titulo(e))}</p><form data-form="avance" data-id="${e.id}">
@@ -844,7 +954,7 @@
     const porRevisar = S.encargos.filter(e => e.situacion === 'cumplido' && !e.revisado).length;
     if (esPE()) return [['hoy', 'hoy', 'Hoy'], ['encargos', 'lista', 'Encargos'], ['reunion', 'reunion', 'Reunión', S.propuestas.length], ['cumplidos', 'check', 'Cumplidos', porRevisar], ...(IA ? [['consultar', 'comentario', 'Consultar']] : [])];
     if (esVista()) return [['encargos', 'lista', 'Encargos']];
-    return [['encargos', 'lista', 'Mis encargos', misAlertas().length], ['dictado', 'mic', 'Reporte por dictado'], ['nuevo', 'mas', 'Nuevo'], ['nivel', 'nivel', 'Mi perfil'], ...(IA ? [['consultar', 'comentario', 'Consultar']] : [])];
+    return [['encargos', 'lista', 'Mis encargos', misAlertas().length], ['dictado', 'mic', 'Dictado'], ['nuevo', 'mas', 'Nuevo'], ...(IA ? [['consultar', 'comentario', 'Consultar']] : [])];
   }
   const PANTALLAS = { hoy: vistaHoy, encargos: vistaEncargos, todos: vistaTodos, historial: vistaHistorial, cumplidos: vistaCumplidos, antes: vistaAntes, reunion: vistaReunion, reporte: vistaReporte, dictado: vistaDictado, nuevo: vistaNuevo, nivel: vistaNivel, importar: vistaImportar, consultar: vistaConsultar };
   function permitidas() {
@@ -857,12 +967,11 @@
   function dibujar() {
     const [r, id] = ruta();
     if (!permitidas().includes(r)) { location.replace('#' + menus()[0][0]); return; }
-    $('#usuario').innerHTML = `<option value="${PE}">${DATOS.pe ? esc(DATOS.pe) + ' (PE)' : 'Presidente Ejecutivo'}</option><optgroup label="Editores">${personas.map(p => `<option value="${p.id}">${esc(p.nombre)}</option>`).join('')}</optgroup><option value="${VISTA}">Usuario de vista</option>`;
-    $('#usuario').value = S.usuario;
-    const marcada = r === 'importar' ? 'nuevo' : ['todos', 'historial', 'reporte'].includes(r) && !esPE() ? 'encargos' : r;
+    const seccion = { todos: 'encargos', historial: 'encargos', reporte: 'encargos', antes: 'reunion', importar: 'nuevo' }[r] || r;
+    $('#yo').innerHTML = avatar(S.usuario);
     const clave = [r, S.usuario, orden].join('|');
     if (!fijo || clave !== claveFijo) { fijo = null; fijo = new Map(S.encargos.slice().sort(natural).map((e, i) => [e.id, i])); claveFijo = clave; }
-    $('#menu').innerHTML = menus().map(([k, i, t, n]) => `<a href="#${k}" class="${k === marcada ? 'on' : ''}" ${k === marcada ? 'aria-current="page"' : ''}>${ic(i)}<span>${t}</span>${n ? `<em>${n}</em>` : ''}</a>`).join('')
+    $('#menu').innerHTML = menus().map(([k, i, t, n]) => `<a href="#${k}" class="${k === seccion ? 'on' : ''}" ${k === seccion ? 'aria-current="page"' : ''}>${ic(i)}<span>${t}</span>${n ? `<em>${n}</em>` : ''}</a>`).join('')
       + (esPE() ? '<a href="#nuevo" class="extra">' + ic('mas') + '<span>Nuevo</span></a>' : '');
     const principal = PANTALLAS[r]();
     $('#vista').innerHTML = id ? `<div class="partido con-ficha"><section class="col lista">${principal}</section><section class="col detalle">${ficha(id)}</section></div>` : `<div class="partido"><section class="col lista">${principal}</section></div>`;
@@ -933,7 +1042,17 @@
     },
     avance: e => capaReporte(e),
     dictar: (_, k) => { dictar(k); if (oido) botonDictar(k, rotuloDictar()); return false; },
-    vozUno: e => IA ? abrirCapa(`<h2>Reportar con voz</h2><p>${esc(titulo(e))}</p><form data-form="iaVoz" data-id="${e.id}" class="pila">${cuadro('voz', 'Dicte o escriba su avance', 3)}<button class="btn primario">Revisar y guardar</button></form>`) : abrirCapa(`<h2>Reportar con voz</h2><p>${esc(titulo(e))}</p><div class="grabando"><div class="pulso"></div><p>Escuchando (simulado)…</p><button class="btn primario" data-accion="finVozUno" data-id="${e.id}">■ Listo</button></div>`),
+    grabarVoz: (_, k) => { grabarVoz(k); return false; },
+    nota: e => capaComentario(e),
+    cuenta: () => { capaCuenta(); return false; },
+    escuchar: (_, v, id, b) => { escuchar(b, v); return false; },
+    proponerCambios: e => {
+      const t = (iaTexto.datos || '').trim();
+      if (!t) avisar('Primero diga o escriba qué cambiar.');
+      else proponerCambios(e, t, () => avisar('No se identificaron cambios en título, resultado o plazo.'));
+      return false;
+    },
+    vozUno: e => IA ? (limpiarVoz('voz'), abrirCapa(`<h2>Reportar con voz</h2><p>${esc(titulo(e))}</p><form data-form="iaVoz" data-id="${e.id}" class="pila">${cuadro('voz', 'Dicte o escriba su avance', 3)}<button class="btn primario">Revisar y guardar</button></form>`)) : abrirCapa(`<h2>Reportar con voz</h2><p>${esc(titulo(e))}</p><div class="grabando"><div class="pulso"></div><p>Escuchando (simulado)…</p><button class="btn primario" data-accion="finVozUno" data-id="${e.id}">■ Listo</button></div>`),
     finVozUno: e => capaReporte(e, 'Se terminó el borrador y se envió para revisión.'),
     pedir: e => abrirCapa(`<h2>Pedir decisión al PE</h2><form data-form="pedir" data-id="${e.id}"><label>Pregunta<textarea name="pregunta" rows="2" required maxlength="300"></textarea></label><label>Opción 1<input name="a" required maxlength="60" value="Sí"></label><label>Opción 2<input name="b" required maxlength="60" value="No"></label><button class="btn primario">Enviar</button></form>`),
     decidir: (e, v) => { recordarPara(); e.decision.respuesta = e.decision.opciones[+v]; if (e.situacion === 'trabado') e.situacion = 'curso'; S.alertas.push({ para: e.resp, id: e.id, texto: 'El PE decidió sobre ' + nombreEnAviso(e) + ': ' + e.decision.respuesta }); avisar('Decisión enviada.', true); },
@@ -974,7 +1093,7 @@
       const [campo, i] = v.split(':');
       abrirCapa(`<h2>Corregir</h2><form data-form="corregir" data-id="${e.id}" data-v="${v}"><label>Texto<textarea name="texto" rows="3" required maxlength="500">${esc(e[campo][+i].texto)}</textarea></label><button class="btn primario">Guardar corrección</button></form>`);
     },
-    editarDatos: e => abrirCapa(`<h2>Corregir datos</h2><form data-form="datos" data-id="${e.id}"><label>Título<input name="titulo" required maxlength="150" value="${esc(e.titulo)}"></label><label>Resultado esperado<textarea name="resultado" rows="5" maxlength="1000">${esc(e.resultado)}</textarea></label><button class="btn primario">Guardar cambios</button></form>`),
+    editarDatos: e => { limpiarVoz('datos'); capaDatos(e); },
     verificar: e => { abiertos.add(e.id); abrirEncargo(e.id); },
     filtro: (_, v) => { filtro = filtro === v ? '' : v; },
     orden: (_, v) => { orden = v; },
@@ -1008,7 +1127,7 @@
     deshacer: () => { if (deshacer) { S = JSON.parse(deshacer); deshacer = null; $('#aviso').classList.remove('ver'); } },
     reiniciar: () => { const u = S.usuario; S = inicial(); S.usuario = u; abiertos.clear(); expandidos.clear(); marcados.clear(); aplicado = false; Object.assign(hist, { anio: '', mes: '', orden: 'fecha' }); filtro = ''; reporte = dictado = null; avisar('Datos de ejemplo restaurados.'); }
   };
-  const SIN_REDIBUJO = ['avance', 'vozUno', 'finVozUno', 'pedir', 'reserva', 'corregir', 'editarDatos'];   // abren o cambian una capa
+  const SIN_REDIBUJO = ['avance', 'vozUno', 'finVozUno', 'pedir', 'reserva', 'corregir', 'editarDatos', 'nota'];   // abren o cambian una capa
 
   document.addEventListener('click', ev => {
     if (ev.target.id === 'capa') { cerrarCapa(); return; }
@@ -1030,6 +1149,8 @@
     if (tipo.startsWith('ia')) {
       if (ocupada) return;
       detenerDictado(false);
+      if (grabando) { avisar('Primero detenga la grabación.'); return; }
+      delete notas[{ iaReunion: 'reunion', iaReporte: 'reporte', iaConsulta: 'consulta', iaVoz: 'voz' }[tipo]];
       if (tipo === 'iaVoz') { iaTexto.voz = ''; capaReporte(e, d.texto.slice(0, 500)); return; }
       if (tipo === 'iaConsulta') {
         const de = S.usuario;
@@ -1049,9 +1170,16 @@
       }
       return;
     }
-    if (tipo === 'comentar') {
-      e.comentarios.push({ autor: S.usuario, fecha: iso(hoy()), texto: d.texto });
-      if (esPE()) [...new Set([e.resp, e.seg])].forEach(para => S.alertas.push({ para, id: e.id, texto: 'El PE comentó en ' + nombreEnAviso(e) + (e.reservado ? '.' : ': ' + d.texto) }));
+    if (tipo === 'comentar') comentar(e, d.texto);
+    if (tipo === 'notaPE') {
+      detenerDictado(false);
+      if (grabando) { avisar('Primero detenga la grabación.'); return; }
+      const texto = (d.texto || '').trim();
+      if (!texto && !notas.com) { avisar('Escriba o grabe su comentario.'); return; }
+      comentar(e, texto.slice(0, 500) || 'Nota de voz', guardarNota('com'));
+      iaTexto.com = '';
+      avisar('Comentario enviado.');
+      if (IA && texto && (esPE() || S.usuario === e.resp)) proponerCambios(e, texto);
     }
     if (tipo === 'hito') e.hitos.push({ t: d.texto, fecha: d.fecha, hecho: false });
     if (tipo === 'avance') { registrarAvance(e, d.tipo, d.texto); avisar('Reporte registrado.'); }
@@ -1065,7 +1193,13 @@
       location.hash = 'encargos';
     }
     if (tipo === 'corregir') { const [campo, i] = f.dataset.v.split(':'); e[campo][+i].texto = d.texto; avisar('Corregido.'); }
-    if (tipo === 'datos') { e.titulo = d.titulo; e.resultado = d.resultado; avisar('Datos corregidos.'); }
+    if (tipo === 'datos') {
+      if (grabando) { avisar('Primero detenga la grabación.'); return; }
+      detenerDictado(false);
+      const dicho = (d.nota || '').trim();
+      if (dicho || notas.datos) comentar(e, dicho.slice(0, 500) || 'Nota de voz', guardarNota('datos'));
+      e.titulo = d.titulo; e.resultado = d.resultado; e.plazo = d.plazo; iaTexto.datos = ''; avisar('Datos corregidos.');
+    }
     if (tipo === 'leer') {
       const filas = analizar(d.texto);
       if (!filas || !filas.length) { avisar('No se encontró la columna «Título» con filas debajo.'); return; }
@@ -1099,6 +1233,7 @@
       // Quien crea un encargo para otra persona conserva acceso si lo reserva.
       if (esEditor() && S.usuario !== nuevo.resp) nuevo.acceso.push(S.usuario);
       S.encargos.push(nuevo);
+      if (esPE()) [...new Set([nuevo.resp, nuevo.seg])].forEach(para => S.alertas.push({ para, id: nuevo.id, texto: 'El PE ' + (para === nuevo.resp ? 'le encargó ' : 'lo puso de soporte en ') + nombreEnAviso(nuevo) + '.' }));
       if (tipo === 'aprobar') { S.propuestas = S.propuestas.filter(p => p.id !== f.dataset.id); avisar('Encargo creado.'); }
       else {
         avisar('Encargo guardado.');
@@ -1113,7 +1248,7 @@
 
   document.addEventListener('change', ev => {
     const t = ev.target;
-    if (t.id === 'usuario') { S.usuario = t.value; abiertos.clear(); marcados.clear(); aplicado = false; filtro = ''; location.hash = menus()[0][0]; dibujar(); return; }
+    if (t.id === 'usuario') { cerrarCapa(); S.usuario = t.value; abiertos.clear(); marcados.clear(); aplicado = false; filtro = ''; location.hash = menus()[0][0]; dibujar(); return; }
     const { cambio, id, v } = t.dataset;
     if (t.dataset.ia) iaTexto[t.dataset.ia] = t.value;
     if (cambio === 'transcripcion' && t.files[0]) t.files[0].text().then(x => { iaTexto.reunion = x.slice(0, 40000); const a = $('[data-ia=reunion]'); if (a) a.value = iaTexto.reunion; });
