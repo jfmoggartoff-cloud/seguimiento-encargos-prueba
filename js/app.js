@@ -873,8 +873,31 @@
   function refrescar() {
     if (ruta()[0] === 'chat') { const c = $('#chat-lista'); if (c) { c.innerHTML = listaChat(); marcarChat(); } return; }
     const a = document.activeElement;
+    // Las pantallas con formularios no se redibujan solas: se perdería lo escrito.
+    if (['nuevo', 'dictado', 'importar', 'reunion', 'reporte'].includes(ruta()[0])) { porDibujar = false; return; }
     porDibujar = !$('#capa').hidden || !!grabando || !!oido || !!grabacion || !!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
     if (!porDibujar) dibujar();
+  }
+
+  // Claude saca del dictado el título, el responsable y el plazo; la persona revisa y guarda.
+  async function completarNuevo(texto, boton) {
+    boton.disabled = true;
+    boton.textContent = 'Claude está leyendo…';
+    try {
+      const r = await llamarIA({ tarea: 'reunion', texto, contexto: contexto(visibles().filter(activo)) });
+      const x = r.encargos[0], n = $('form[data-form=nuevo]');
+      cerrarCapa();
+      if (!n) return;
+      n.titulo.value = (x ? x.titulo : texto).slice(0, 150);
+      if (x && personas.some(p => p.id === x.responsable)) n.resp.value = x.responsable;
+      if (x && /^\d{4}-\d{2}-\d{2}$/.test(x.plazo)) n.plazo.value = x.plazo;
+      iaTexto.nuevo = '';
+      avisar(r.encargos.length > 1 ? 'Se completó el primer encargo. Dicte los demás uno por uno.' : 'Revise los datos y guarde.');
+    } catch (err) {
+      boton.disabled = false;
+      boton.textContent = 'Completar el formulario';
+      avisar(err.message || 'No se pudo consultar a Claude.');
+    }
   }
 
   function vistaConsultar() {
@@ -965,7 +988,7 @@
   function vistaNuevo() {
     return `<h1>Nuevo encargo</h1>
       <div class="opciones"><div class="opcion on">${ic('editar')}<b>Escribirlo</b><span>Parta de una plantilla o desde cero.</span></div>
-      <button class="opcion" data-accion="dictarNuevo">${ic('mic')}<b>Dictarlo</b><span>Diga qué, quién y para cuándo (simulado).</span></button>
+      <button class="opcion" data-accion="dictarNuevo">${ic('mic')}<b>Dictarlo</b><span>Diga qué, quién y para cuándo${IA ? '' : ' (simulado)'}.</span></button>
       <a class="opcion" href="#importar">${ic('importar')}<b>Importar de Excel</b><span>Traiga la lista que ya tiene.</span></a></div>
       <form class="tarjeta grande" data-form="nuevo">
       <span class="rotulo">Empiece de una plantilla</span>
@@ -1022,19 +1045,22 @@
     const v = (f, k) => c[k] < 0 ? '' : String(f[c[k]] || '').trim();
     return filas.map(f => ({ titulo: v(f, 'titulo'), resp: buscarPersona(v(f, 'resp')), nombre: v(f, 'resp'), seg: buscarPersona(v(f, 'seg')), resultado: v(f, 'resultado'), plazo: fechaDe(v(f, 'plazo')), hito: v(f, 'hito') })).filter(x => x.titulo);
   }
+  const PLANTILLA_EXCEL = 'assets/plantilla-encargos.xlsx';
   const ejemploTabla = () => ['Título\tResponsable\tPlazo\tPróximo Hito',
     `Encargo importado ficticio 1\t${personas[0].nombre}\t${iso(enDias(20))}\tPresentar un primer borrador`,
     'Encargo importado ficticio 2\tPor definir\t\tReunir al equipo'].join('\n');
 
   function vistaImportar() {
-    if (!importacion) return `<h1>Importar encargos</h1>
+    const volver = '<a class="volver" href="#nuevo">← Volver a Nuevo encargo</a>';
+    if (!importacion) return `${volver}<h1>Importar encargos</h1>
+      <p><a class="btn" href="${PLANTILLA_EXCEL}" download>${ic('importar')}Descargar plantilla de Excel</a></p>
       <form class="tarjeta grande" data-form="leer">
         <p>En Excel o en la lista anterior, copie las filas <b>con sus encabezados</b> y péguelas aquí. Se reconocen: Título, Responsable, Seguimiento, Resultado Esperado, Plazo y Próximo Hito.</p>
         <label>Filas copiadas<textarea name="texto" rows="6" required></textarea></label>
         <label class="soltar" data-soltar="csv">${ic('importar')}<b>O arrastre aquí un archivo CSV</b><span>o toque para elegirlo</span><input type="file" accept=".csv,.tsv,.txt" data-cambio="archivo"></label>
         <div class="acciones"><button class="btn primario">Revisar antes de importar</button><button type="button" class="btn" data-accion="cargarEjemplo">Probar con un ejemplo</button></div>
       </form>`;
-    return `<h1>Revise antes de importar</h1>
+    return `${volver}<h1>Revise antes de importar</h1>
       <form data-form="importar" class="pila">${importacion.map((x, i) => `<div class="tarjeta grande">
         <label class="check"><input type="checkbox" name="incluir" value="${i}" checked> <b>${esc(x.titulo)}</b></label>
         <div class="dos"><label>Responsable ${x.resp ? '' : `<span class="chip ambar">CONFIRMAR${x.nombre ? ': ' + esc(x.nombre) : ''}</span>`}<select name="resp-${i}">${opcionesPersonas(x.resp)}</select></label>
@@ -1233,6 +1259,13 @@
       return false;
     },
     dictarNuevo: () => {
+      if (IA) {
+        limpiarVoz('nuevo');
+        abrirCapa(`<h2>Dictar el encargo</h2><form data-form="dictarNuevo" class="pila">
+          ${cuadro('nuevo', 'Diga qué se encarga, a quién y para cuándo', 3)}
+          <button class="btn primario">Completar el formulario</button></form>`);
+        return false;
+      }
       const f = $('form[data-form=nuevo]');
       f.titulo.value = 'Cronograma de trabajo del encargo'; f.plazo.value = iso(enDias(7));
       f.titulo.scrollIntoView({ block: 'center' });
@@ -1320,6 +1353,12 @@
           avisar(r.encargos.length ? 'Revise y confirme en el paso 2.' : 'No se encontraron encargos claros.');
         });
       }
+      return;
+    }
+    if (tipo === 'dictarNuevo') {
+      detenerDictado(false);
+      if (grabando) { avisar('Primero detenga la grabación.'); return; }
+      completarNuevo(d.texto, f.querySelector('button.primario'));
       return;
     }
     if (tipo === 'chat') {

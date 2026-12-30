@@ -433,3 +433,4 @@ audio{display:block;width:100%;max-width:320px;margin-top:var(--e2)}
 #sugerencias{display:flex;flex-direction:column;align-items:flex-start;gap:var(--e1)}
 #sugerencias:empty{display:none}
 @media (max-width:699px){.redactar{bottom:76px}}
+form.tarjeta,.hoja form,form.pila{flex-wrap:nowrap}
