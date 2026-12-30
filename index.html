@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>Seguimiento de encargos · Maqueta</title>
+<link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+<header class="barra">
+  <img src="assets/logo-proinversion.svg" alt="PROINVERSIÓN" class="logo" width="105" height="34">
+  <div class="titulo"><strong>Seguimiento de encargos</strong><span>Maqueta · datos de Ejemplo · sin IA</span></div>
+  <label class="quien">Ver como <select id="usuario"></select></label>
+  <button class="btn chico" data-accion="reiniciar" title="Volver a los datos iniciales">Reiniciar</button>
+</header>
+<div class="cuerpo">
+  <nav id="menu" aria-label="Menú principal"></nav>
+  <main id="vista" tabindex="-1"></main>
+</div>
+<div id="capa" hidden></div>
+<div id="aviso" role="status" aria-live="polite"></div>
+<!-- Datos reales solo en local (ignorados por Git). Si no existe, se usan los ficticios. -->
+<script src="js/config.js"></script>
+<script src="js/datos.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
