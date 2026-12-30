@@ -16,6 +16,7 @@
     const r = await fetch(window.IA_URL || '/api/ia', { method: 'POST', headers: cabeceras, body: JSON.stringify(pedido) });
     const j = await r.json().catch(() => ({}));
     if (r.status === 401) localStorage.removeItem('dsi18-codigo');
+    if (r.ok) parado = false;
     if (!r.ok) throw new Error(j.error || 'Error ' + r.status);
     return j.datos;
   }
@@ -330,10 +331,11 @@
   const botonesReporte = e => `<button class="btn" data-accion="avance" data-id="${e.id}">${ic('editar')}Reportar</button>
     <button class="btn" data-accion="vozUno" data-id="${e.id}">${ic('mic')}Reportar con voz</button>
     <button class="btn listo" data-accion="cumplir" data-id="${e.id}">${ic('check')}Marcar cumplido</button>`;
-  const botonesPE = e => `<button class="btn" data-accion="nota" data-id="${e.id}">${ic('comentario')}Dejar comentario</button>
-    <button class="btn" data-accion="subir" data-id="${e.id}" ${e.importancia >= 2 ? 'disabled' : ''}>${ic('subir')}Más importante</button>
+  // En el celular van en dos filas de dos: importancia arriba; comentar y alertar abajo.
+  const botonesPE = e => `<div class="acc-pe"><button class="btn" data-accion="subir" data-id="${e.id}" ${e.importancia >= 2 ? 'disabled' : ''}>${ic('subir')}Más importante</button>
     <button class="btn" data-accion="bajar" data-id="${e.id}" ${e.importancia <= -1 ? 'disabled' : ''}>${ic('bajar')}Menos</button>
-    ${senal(e)[0] !== 'verde' ? `<button class="btn" data-accion="alertar" data-id="${e.id}">${ic('campana')}Pedir avance</button>` : ''}`;
+    <button class="btn b-comentar" data-accion="nota" data-id="${e.id}">${ic('comentario')}Comentar</button>
+    <button class="btn b-alertar" data-accion="alertar" data-id="${e.id}">${ic('campana')}Alertar</button></div>`;
 
   function tarjeta(e, op = {}) {
     const botones = [];
@@ -526,7 +528,7 @@
   function propuestasEjemplo(modo, seg) {
     const r = i => personas[i % personas.length];
     const reunion = (modo === 'completa' ? 'Reunión completa' : 'Dictado de cierre') + ' · ' + new Date().toLocaleString('es-PE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' · audio de ' + seg + ' s (simulado)';
-    const p = (t, resp, plazo, frase) => ({ id: 'n' + S.siguiente++, titulo: t, resp: resp ? resp.id : '', plazo: plazo == null ? '' : iso(enDias(plazo)), frase, reunion });
+    const p = (t, resp, plazo, frase) => ({ id: nuevoId('n'), titulo: t, resp: resp ? resp.id : '', plazo: plazo == null ? '' : iso(enDias(plazo)), frase, reunion });
     return [
       p('Cronograma de trabajo del encargo', r(0), 7, '«… quiero ese cronograma para la próxima semana …»'),
       p('Propuesta de indicadores de seguimiento', r(2), null, '«… me preparan los indicadores, lo vemos pronto …»'),
@@ -565,8 +567,8 @@
     if (grabando) { const mismo = grabando.k === k; detenerGrabacion(); if (mismo) return; }
     let flujo;
     try { flujo = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-    catch (_) { avisar('No se pudo usar el micrófono. Autorícelo en los permisos del sitio.'); return; }
-    const rec = new MediaRecorder(flujo), trozos = [];
+    catch (err) { capaPermisos(err.name); return; }
+    const rec = new MediaRecorder(flujo, { audioBitsPerSecond: 32000 }), trozos = [];
     const tope = setTimeout(() => { if (rec.state !== 'inactive') rec.stop(); }, 5 * 60000);
     rec.ondataavailable = ev => trozos.push(ev.data);
     rec.onstop = () => {
@@ -604,16 +606,25 @@
     const nota = notas[k];
     if (!nota) return '';
     delete notas[k];
-    const id = 'v' + Date.now() + Math.random().toString(36).slice(2, 6);
+    const id = nuevoId(k === 'chat' ? 'c' : 'v');
+    if (window.IA_URL) aBase64(nota.blob).then(audio => llamarIA({ tarea: 'subirAudio', id, tipo: nota.blob.type, audio }))
+      .catch(() => avisar('El audio quedó solo en este equipo.'));
     baseVoz().then(db => db.transaction('notas', 'readwrite').objectStore('notas').put(nota.blob, id)).catch(() => avisar('No se pudo guardar el audio en este equipo.'));
     return id;
   }
   async function escuchar(boton, id) {
     const db = await baseVoz(), p = db.transaction('notas').objectStore('notas').get(id);
-    p.onsuccess = () => {
-      if (!p.result) { avisar('El audio no está en este equipo.'); return; }
+    p.onsuccess = async () => {
+      let blob = p.result;
+      if (!blob && window.IA_URL) {
+        try {
+          const d = await llamarIA({ tarea: 'audio', id });
+          if (d.audio) blob = await (await fetch(`data:${d.tipo};base64,${d.audio}`)).blob();
+        } catch (_) { /* se avisa abajo */ }
+      }
+      if (!blob) { avisar('El audio todavía no está disponible.'); return; }
       const a = document.createElement('audio');
-      a.controls = true; a.src = URL.createObjectURL(p.result);
+      a.controls = true; a.src = URL.createObjectURL(blob);
       boton.replaceWith(a); a.play().catch(() => {});
     };
   }
@@ -625,6 +636,32 @@
       ${esEditor() ? '<a class="btn primario" href="#nivel">' + ic('nivel') + 'Mi perfil</a>' : ''}
       <label class="solo-prueba">Ver como (solo en la prueba)<select id="usuario"><option value="${PE}">${DATOS.pe ? esc(DATOS.pe) + ' (PE)' : 'Presidente Ejecutivo'}</option><optgroup label="Editores">${personas.map(p => `<option value="${p.id}">${esc(p.nombre)}</option>`).join('')}</optgroup><option value="${VISTA}">Usuario de vista</option></select></label>`);
     $('#usuario').value = S.usuario;
+  }
+
+  // El micrófono es el único permiso que hace falta: los documentos se eligen uno por uno y las
+  // notas de voz se reproducen al tocarlas. Se pide al entrar, con un toque.
+  function capaPermisos(error) {
+    const ayuda = !error ? ''
+      : error === 'NotFoundError' ? '<p>No se encontró un micrófono en este equipo.</p>'
+      : error === 'NotReadableError' ? '<p>Otra aplicación está usando el micrófono. Ciérrela e intente de nuevo.</p>'
+      : `<p><b>El micrófono está bloqueado.</b> Para activarlo:</p><ol class="pasos-mic"><li>Toque el icono junto a la dirección de la página → <b>Permisos</b> → <b>Micrófono</b> → Permitir.</li><li>En Android: Ajustes → Aplicaciones → su navegador → Permisos → Micrófono → Permitir.</li><li>Si abrió el enlace desde WhatsApp u otra app, ábralo en Chrome.</li></ol><p class="ayuda">Detalle: ${esc(error)}</p>`;
+    abrirCapa(`<h2>${error ? 'No se pudo usar el micrófono' : 'Antes de empezar'}</h2>
+      ${ayuda || '<p>Para dictar y dejar notas de voz, permita el micrófono. Solo se graba cuando usted toca «Hablar».</p>'}
+      <button class="btn primario" data-accion="permitirMic">${ic('mic')}${error ? 'Intentar de nuevo' : 'Permitir micrófono'}</button>`);
+  }
+  async function permitirMic() {
+    try {
+      const flujo = await navigator.mediaDevices.getUserMedia({ audio: true });
+      flujo.getTracks().forEach(t => t.stop());
+      cerrarCapa();
+      avisar('Micrófono activado.');
+    } catch (err) { capaPermisos(err.name); }
+  }
+  async function revisarPermisos() {
+    if (!IA || !navigator.mediaDevices) return;
+    let estado = 'prompt';
+    try { estado = (await navigator.permissions.query({ name: 'microphone' })).state; } catch (_) { /* el navegador no lo informa */ }
+    if (estado !== 'granted') capaPermisos(estado === 'denied' ? 'NotAllowedError' : '');
   }
 
   function capaComentario(e) {
@@ -735,8 +772,113 @@
     r.start();
   }
 
+  // ---------- Chat del equipo y datos compartidos ----------
+  const CHAT_VIDA = 72 * 3600e3;
+  const nuevoId = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const mensajes = () => (S.chat = (S.chat || []).filter(m => Date.now() - m.ts < CHAT_VIDA).sort((a, b) => a.ts - b.ts));
+  const claveVisto = () => 'dsi18-chat-' + S.usuario;
+  const sinLeer = () => mensajes().filter(m => m.ts > +localStorage.getItem(claveVisto()) && m.autor !== S.usuario).length;
+  let refs = [];
+  // Cada quien ve el título según sus permisos: de un reservado ajeno no se muestra nada.
+  const textoChat = m => esc(m.texto).replace(/@\[([\w-]+)\]/g, (_, id) => {
+    const e = encargo(id);
+    return e && puedeVer(e) ? `<a class="ref" href="#encargos/${e.id}">@${esc(titulo(e))}</a>` : '<span class="ref">@Encargo no disponible</span>';
+  });
+  const listaChat = () => mensajes().map(m => `<div class="msg ${m.autor === S.usuario ? 'mio' : ''} ${m.autor === PE ? 'del-jefe' : ''}">
+    <small><b>${esc(nombreCorto(m.autor))}</b> ${new Date(m.ts).toLocaleString('es-PE', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</small>
+    ${m.texto ? `<p>${textoChat(m)}</p>` : ''}
+    ${m.audio ? `<button type="button" class="btn chico" data-accion="escuchar" data-v="${m.audio}">▶ Escuchar audio</button>` : ''}
+    ${esPE() && m.autor === PE && m.texto ? `<button type="button" class="enlazado" data-accion="aEncargo" data-v="${m.id}">Convertir en encargo</button>` : ''}</div>`).join('') || '<p class="vacio">Todavía no hay mensajes.</p>';
+  const marcarChat = () => { localStorage.setItem(claveVisto(), Date.now()); window.scrollTo(0, document.body.scrollHeight); };
+
+  function vistaChat() {
+    requestAnimationFrame(marcarChat);
+    return `<h1>Chat</h1><p class="ayuda">Lo ve todo el equipo. Los mensajes se borran a las 72 horas.${window.IA_URL ? '' : ' En esta PC no se comparte.'}</p>
+      ${IA && !esVista() ? '<a class="btn chico" href="#consultar">Preguntar a la IA</a>' : ''}
+      <div id="chat-lista">${listaChat()}</div>
+      ${esVista() ? '' : `<form data-form="chat" class="redactar"><div id="sugerencias"></div>
+        <textarea name="texto" data-ia="chat" rows="2" maxlength="1000" placeholder="Mensaje. Use @ para citar un encargo." aria-label="Mensaje">${esc(iaTexto.chat || '')}</textarea>
+        <div data-nota="chat">${reproductor('chat')}</div>
+        <div class="fila"><button type="button" class="btn" data-accion="grabarVoz" data-v="chat">${rotuloVoz('chat')}</button><button class="btn primario">Enviar</button></div></form>`}`;
+  }
+  function sugerir(t) {
+    const caja = $('#sugerencias');
+    if (!caja) return;
+    const m = t.value.slice(0, t.selectionStart).match(/@([^@\n]{0,30})$/);
+    caja.innerHTML = m ? visibles().filter(e => titulo(e).toLowerCase().includes(m[1].toLowerCase())).slice(0, 5)
+      .map(e => `<button type="button" class="btn chico" data-accion="citar" data-id="${e.id}">@ ${esc(titulo(e))}</button>`).join('') : '';
+  }
+  function citar(e) {
+    const t = $('[data-ia=chat]');
+    const nombre = e.reservado ? 'Encargo reservado ' + (refs.length + 1) : e.titulo;
+    const antes = t.value.slice(0, t.selectionStart).replace(/@[^@\n]{0,30}$/, '') + '@' + nombre + ' ';
+    t.value = antes + t.value.slice(t.selectionStart);
+    iaTexto.chat = t.value;
+    refs.push({ nombre, id: e.id });
+    $('#sugerencias').innerHTML = '';
+    t.focus();
+    t.setSelectionRange(antes.length, antes.length);
+  }
+
+  // Sincronización: se envía lo que cambió aquí y se recibe lo que cambió en otros equipos.
+  const COLECCIONES = { e: 'encargos', a: 'alertas', c: 'chat', p: 'propuestas' };
+  let copia = new Map(), desde = 0, sincronizando = false, parado = false, primera = true, porDibujar = false;
+  const claveDe = (p, x) => p + ':' + (p === 'a' ? (x.k || (x.k = nuevoId('a'))) : x.id);
+  const locales = () => { const m = new Map(); Object.entries(COLECCIONES).forEach(([p, c]) => (S[c] || []).forEach(x => m.set(claveDe(p, x), x))); return m; };
+  async function sincronizar() {
+    if (!window.IA_URL || sincronizando || parado) return;
+    sincronizando = true;
+    let otra = false;
+    try {
+      mensajes();
+      const cambios = [];
+      if (!primera) {
+        const l = locales();
+        l.forEach((x, k) => { const j = JSON.stringify(x); if (copia.get(k) !== j) cambios.push({ clave: k, json: j }); });
+        copia.forEach((_, k) => { if (!l.has(k) && k[0] !== 'c') cambios.push({ clave: k, json: null }); });
+      }
+      const d = await llamarIA({ tarea: 'sync', desde, cambios });
+      cambios.forEach(c => { if (c.json === null) copia.delete(c.clave); else copia.set(c.clave, c.json); });
+      // Primera vez: si ya hay datos compartidos, mandan; si no, se suben los de este equipo.
+      if (primera) {
+        primera = false;
+        if (d.filas.some(f => f.clave[0] === 'e')) Object.values(COLECCIONES).forEach(c => { S[c] = []; });
+        else otra = true;
+      }
+      const l = locales();
+      let hubo = false;
+      d.filas.forEach(f => {
+        const col = COLECCIONES[f.clave[0]], actual = l.get(f.clave), mio = actual ? JSON.stringify(actual) : null;
+        if (!col || (actual && copia.get(f.clave) !== mio) || (!actual && f.json !== null && copia.has(f.clave))) return;   // cambio propio pendiente
+        if (f.json === mio) return;
+        S[col] = S[col] || [];
+        if (f.json === null) { S[col] = S[col].filter(x => x !== actual); copia.delete(f.clave); }
+        else {
+          const o = JSON.parse(f.json);
+          if (actual) S[col][S[col].indexOf(actual)] = o; else S[col].push(o);
+          copia.set(f.clave, f.json);
+        }
+        hubo = true;
+      });
+      desde = d.hasta;
+      if (hubo) { deshacer = null; guardar(); refrescar(); }
+    } catch (err) {
+      if (/Código/.test(err.message)) parado = true;
+      if (parado || primera) avisar('Sin conexión con el equipo: ' + err.message);
+    }
+    sincronizando = false;
+    if (otra) sincronizar();
+  }
+  // No se redibuja mientras la persona escribe, graba o tiene una ventana abierta.
+  function refrescar() {
+    if (ruta()[0] === 'chat') { const c = $('#chat-lista'); if (c) { c.innerHTML = listaChat(); marcarChat(); } return; }
+    const a = document.activeElement;
+    porDibujar = !$('#capa').hidden || !!grabando || !!oido || !!grabacion || !!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+    if (!porDibujar) dibujar();
+  }
+
   function vistaConsultar() {
-    return `<h1>Consultar</h1><p class="ayuda">Pregunte por los encargos que usted puede ver. Los reservados no se envían.</p>
+    return `<a class="volver" href="#chat">← Volver al chat</a><h1>Preguntar a la IA</h1><p class="ayuda">Pregunte por los encargos que usted puede ver. Los reservados no se envían.</p>
       <form data-form="iaConsulta" class="pila">${cuadro('consulta', 'Su pregunta', 2)}${enviarBoton('Preguntar')}
       ${rapidas('texto', ['¿Qué está vencido?', '¿Qué espera mi decisión?', '¿Quién no ha reportado?'])}</form>${notaIA}
       ${respuestas.filter(x => x.de === S.usuario).map(x => `<div class="tarjeta"><p><b>${esc(x.pregunta)}</b></p><p>${esc(x.respuesta)}</p>${x.encargos.map(id => encargo(id)).filter(e => e && puedeVer(e)).map(e => `<a class="btn chico" href="#encargos/${e.id}">${esc(titulo(e))}</a> `).join('')}</div>`).join('')}`;
@@ -952,13 +1094,14 @@
   const ruta = () => (location.hash.slice(1) || '').split('/');
   function menus() {
     const porRevisar = S.encargos.filter(e => e.situacion === 'cumplido' && !e.revisado).length;
-    if (esPE()) return [['hoy', 'hoy', 'Hoy'], ['encargos', 'lista', 'Encargos'], ['reunion', 'reunion', 'Reunión', S.propuestas.length], ['cumplidos', 'check', 'Cumplidos', porRevisar], ...(IA ? [['consultar', 'comentario', 'Consultar']] : [])];
-    if (esVista()) return [['encargos', 'lista', 'Encargos']];
-    return [['encargos', 'lista', 'Mis encargos', misAlertas().length], ['dictado', 'mic', 'Dictado'], ['nuevo', 'mas', 'Nuevo'], ...(IA ? [['consultar', 'comentario', 'Consultar']] : [])];
+    if (esPE()) return [['hoy', 'hoy', 'Hoy'], ['encargos', 'lista', 'Encargos'], ['reunion', 'reunion', 'Reunión', S.propuestas.length], ['cumplidos', 'check', 'Cumplidos', porRevisar], ['chat', 'comentario', 'Chat', ruta()[0] === 'chat' ? 0 : sinLeer()]];
+    if (esVista()) return [['encargos', 'lista', 'Encargos'], ['chat', 'comentario', 'Chat']];
+    return [['encargos', 'lista', 'Mis encargos', misAlertas().length], ['dictado', 'mic', 'Dictado'], ['nuevo', 'mas', 'Nuevo'], ['chat', 'comentario', 'Chat', ruta()[0] === 'chat' ? 0 : sinLeer()]];
   }
-  const PANTALLAS = { hoy: vistaHoy, encargos: vistaEncargos, todos: vistaTodos, historial: vistaHistorial, cumplidos: vistaCumplidos, antes: vistaAntes, reunion: vistaReunion, reporte: vistaReporte, dictado: vistaDictado, nuevo: vistaNuevo, nivel: vistaNivel, importar: vistaImportar, consultar: vistaConsultar };
+  const PANTALLAS = { hoy: vistaHoy, encargos: vistaEncargos, todos: vistaTodos, historial: vistaHistorial, cumplidos: vistaCumplidos, antes: vistaAntes, reunion: vistaReunion, reporte: vistaReporte, dictado: vistaDictado, nuevo: vistaNuevo, nivel: vistaNivel, importar: vistaImportar, consultar: vistaConsultar, chat: vistaChat };
   function permitidas() {
     if (IA && ruta()[0] === 'consultar' && !esVista()) return ['consultar'];
+    if (ruta()[0] === 'chat') return ['chat'];
     if (esPE()) return ['hoy', 'encargos', 'historial', 'reunion', 'antes', 'cumplidos', 'nuevo', 'importar'];
     if (esVista()) return ['encargos', 'historial'];
     return ['encargos', 'todos', 'historial', 'reporte', 'dictado', 'nuevo', 'nivel', 'importar'];
@@ -967,7 +1110,7 @@
   function dibujar() {
     const [r, id] = ruta();
     if (!permitidas().includes(r)) { location.replace('#' + menus()[0][0]); return; }
-    const seccion = { todos: 'encargos', historial: 'encargos', reporte: 'encargos', antes: 'reunion', importar: 'nuevo' }[r] || r;
+    const seccion = { todos: 'encargos', historial: 'encargos', reporte: 'encargos', antes: 'reunion', importar: 'nuevo', consultar: 'chat' }[r] || r;
     $('#yo').innerHTML = avatar(S.usuario);
     const clave = [r, S.usuario, orden].join('|');
     if (!fijo || clave !== claveFijo) { fijo = null; fijo = new Map(S.encargos.slice().sort(natural).map((e, i) => [e.id, i])); claveFijo = clave; }
@@ -978,6 +1121,7 @@
     const h1 = $('#vista .lista h1'), ayuda = AYUDA[r === 'encargos' && esEditor() ? 'mis' : r];
     if (h1 && ayuda) h1.insertAdjacentHTML('afterend', `<p class="que-es">${ayuda}</p>`);
     ofrecerOrden(r);
+    setTimeout(sincronizar, 50);
     document.body.classList.toggle('en-grabacion', !!grabacion && !grabacion.pausa);
     guardar();
   }
@@ -1045,6 +1189,14 @@
     grabarVoz: (_, k) => { grabarVoz(k); return false; },
     nota: e => capaComentario(e),
     cuenta: () => { capaCuenta(); return false; },
+    citar: e => { citar(e); return false; },
+    aEncargo: (_, v) => {
+      const m = mensajes().find(x => x.id === v);
+      location.hash = 'nuevo';
+      setTimeout(() => { const f = $('form[data-form=nuevo]'); if (f && m) f.titulo.value = m.texto.replace(/@\[[\w-]+\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 150); }, 150);
+      return false;
+    },
+    permitirMic: () => { permitirMic(); return false; },
     escuchar: (_, v, id, b) => { escuchar(b, v); return false; },
     proponerCambios: e => {
       const t = (iaTexto.datos || '').trim();
@@ -1163,12 +1315,22 @@
       if (tipo === 'iaReunion') {
         preguntar('reunion', d.texto, contexto(visibles().filter(activo)), r => {
           const reunion = 'Propuesta de Claude · ' + new Date().toLocaleString('es-PE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-          S.propuestas.push(...r.encargos.map(x => ({ id: 'n' + S.siguiente++, titulo: x.titulo.slice(0, 150), resp: personas.some(p => p.id === x.responsable) ? x.responsable : '', plazo: /^\d{4}-\d{2}-\d{2}$/.test(x.plazo) ? x.plazo : '', frase: '«' + x.frase + '»', reunion })));
+          S.propuestas.push(...r.encargos.map(x => ({ id: nuevoId('n'), titulo: x.titulo.slice(0, 150), resp: personas.some(p => p.id === x.responsable) ? x.responsable : '', plazo: /^\d{4}-\d{2}-\d{2}$/.test(x.plazo) ? x.plazo : '', frase: '«' + x.frase + '»', reunion })));
           hecho('reunion'); iaTexto.reunion = '';
           avisar(r.encargos.length ? 'Revise y confirme en el paso 2.' : 'No se encontraron encargos claros.');
         });
       }
       return;
+    }
+    if (tipo === 'chat') {
+      detenerDictado(false);
+      if (grabando) { avisar('Primero detenga la grabación.'); return; }
+      let texto = (d.texto || '').trim();
+      if (!texto && !notas.chat) { avisar('Escriba o grabe un mensaje.'); return; }
+      refs.slice().sort((a, b) => b.nombre.length - a.nombre.length).forEach(r => { texto = texto.split('@' + r.nombre).join('@[' + r.id + ']'); });
+      refs = [];
+      mensajes().push({ id: nuevoId('c'), ts: Date.now(), autor: S.usuario, texto: texto.slice(0, 1200), audio: guardarNota('chat') });
+      iaTexto.chat = '';
     }
     if (tipo === 'comentar') comentar(e, d.texto);
     if (tipo === 'notaPE') {
@@ -1211,7 +1373,7 @@
       elegidas.forEach(i => {
         const x = importacion[i], resp = d['resp-' + i];
         S.encargos.push(nuevoEncargo({
-          id: 'e' + S.siguiente++, titulo: x.titulo, area: (personas.find(p => p.id === resp).areas || [])[0] || 'GG', resp, seg: x.seg || resp,
+          id: nuevoId('e'), titulo: x.titulo, area: (personas.find(p => p.id === resp).areas || [])[0] || 'GG', resp, seg: x.seg || resp,
           resultado: x.resultado, plazo: d['plazo-' + i], hitos: x.hito ? [{ t: x.hito, fecha: '', hecho: false }] : []
         }));
       });
@@ -1227,7 +1389,7 @@
     }
     if (tipo === 'nuevo' || tipo === 'aprobar') {
       const nuevo = nuevoEncargo({
-        id: 'e' + S.siguiente++, titulo: d.titulo, area: (personas.find(p => p.id === d.resp).areas || [])[0] || 'GG', resp: d.resp, seg: d.seg || d.resp,
+        id: nuevoId('e'), titulo: d.titulo, area: (personas.find(p => p.id === d.resp).areas || [])[0] || 'GG', resp: d.resp, seg: d.seg || d.resp,
         resultado: d.resultado || '', plazo: d.plazo, hitos: d.hito ? [{ t: d.hito, fecha: d.hitoFecha || '', hecho: false }] : []
       });
       // Quien crea un encargo para otra persona conserva acceso si lo reserva.
@@ -1262,7 +1424,8 @@
   });
 
   document.addEventListener('keydown', ev => { if (ev.key === 'Escape') cerrarCapa(); });
-  document.addEventListener('input', ev => { const k = ev.target.dataset && ev.target.dataset.ia; if (k) iaTexto[k] = ev.target.value; });
+  document.addEventListener('input', ev => { const k = ev.target.dataset && ev.target.dataset.ia; if (k) iaTexto[k] = ev.target.value; if (k === 'chat') sugerir(ev.target); });
+  setInterval(() => { if (!document.hidden) { sincronizar(); if (porDibujar) refrescar(); } }, 8000);
   if (IA) { const s = document.querySelector('.titulo span'); if (s) s.textContent = 'IA en prueba · datos ficticios'; }
 
   // Deslizar (PE): mientras se arrastra, la tarjeta dice qué va a pasar y cuándo basta soltar.
@@ -1342,4 +1505,5 @@
 
   window.addEventListener('hashchange', alNavegar);
   alNavegar();
+  revisarPermisos();
 })();
